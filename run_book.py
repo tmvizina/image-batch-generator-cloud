@@ -128,6 +128,28 @@ def build_cmd(md: Path, args, checkpoint: str) -> list[str]:
     return cmd
 
 
+def build_refine_cmd(md: Path, args, checkpoint: str) -> list[str]:
+    """Per-chapter command for the autonomous refinement post-pass."""
+    cmd = [
+        sys.executable, str(SCRIPT_DIR / "refine_loop.py"),
+        "--chapter", str(md),
+        "--model", args.model,
+        "--comfy-url", args.comfy_url,
+        "--checkpoint", checkpoint,
+        "--judge", args.judge,
+        "--challengers", str(args.refine_challengers),
+        "--max-generations", str(args.refine_generations),
+        "--target", str(args.refine_target),
+    ]
+    if args.model == "zimage" and args.use_loras:
+        cmd.append("--use-loras")
+    if args.overwrite_on_refine:
+        cmd.append("--overwrite")
+    if args.dry_run:
+        cmd.append("--dry-run")
+    return cmd
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -157,6 +179,20 @@ def main() -> None:
     ap.add_argument("--scheduler", default="karras", help="[sdxl] scheduler")
     ap.add_argument("--ip-preset", default="PLUS (high strength)", help="[sdxl] IP-Adapter preset")
     ap.add_argument("--batch", type=int, default=1, help="[sdxl] images per shot")
+    # refinement post-pass (refine_loop.py) — autonomous, regression-proof img2img
+    ap.add_argument("--refine", action="store_true",
+                    help="after rendering a chapter, run the autonomous refinement loop "
+                         "(refine_loop.py) over its shots")
+    ap.add_argument("--judge", choices=["claude", "manifest", "heuristic"], default="claude",
+                    help="[--refine] visual judge backend (default claude — autonomous)")
+    ap.add_argument("--refine-challengers", type=int, default=4,
+                    help="[--refine] img2img renders per generation")
+    ap.add_argument("--refine-generations", type=int, default=3,
+                    help="[--refine] max hill-climb generations per shot")
+    ap.add_argument("--refine-target", type=float, default=92.0,
+                    help="[--refine] stop a shot once its judged total reaches this")
+    ap.add_argument("--overwrite-on-refine", action="store_true",
+                    help="[--refine] overwrite shotNN.png / shotNN_A.png in place when improved")
     args = ap.parse_args()
 
     cfg = MODEL_CFG[args.model]
@@ -195,8 +231,14 @@ def main() -> None:
         if rc != 0:
             failures.append(str(rel))
             print(f"  ! {cfg['driver']} exited {rc} for {rel} (continuing)")
-        else:
-            rendered += 1
+            continue
+        rendered += 1
+        if args.refine:
+            print(f"  --- refining {rel} ---")
+            rrc = subprocess.run(build_refine_cmd(md, args, checkpoint)).returncode
+            if rrc != 0:
+                failures.append(f"{rel} (refine)")
+                print(f"  ! refine_loop.py exited {rrc} for {rel} (continuing)")
 
     print(f"\nDone. {rendered} chapter(s) processed, {len(failures)} failed.")
     if failures:
