@@ -79,6 +79,8 @@ build. You stand up ComfyUI, point the scripts at its HTTP port, and go.
 | `run_book.py` | **pod** (or `--plan`/`--dry-run` local) | **Unified whole-book batch driver** — every chapter in reading order, resumes finished chapters, continues past errors. Pick the backend with `--model` (**default `zimage`**): `--model zimage` runs `zimage_curate.py render --candidates N` per chapter (checkpoint `eventHorizon_zitV30`); `--model sdxl` runs `generate.py` per chapter (checkpoint `eventHorizon_xlV60`). Override either with `--checkpoint`. |
 | `zimage_curate.py` | **pod** (the `zimage` backend of `run_book.py`) | The Z-Image best-of-N → 2-best → upscale → A/B curate flow (`render` / `upscale` / `assign` subcommands). `run_book.py --model zimage` invokes its `render` step over every chapter; you do `upscale`/`assign` after pulling. |
 | `generate.py` | **pod** (called by `run_book.py`) | The SDXL + IP-Adapter render backend for one chapter. **Required dependency** — `run_book.py`, `preflight.py`, and `zimage_curate.py` all `import generate`. |
+| `refine_loop.py` | **pod** (or `--dry-run` local; called by `run_book.py --refine`) | **Autonomous, regression-proof refinement.** Takes an already-rendered frame and image-to-images it to a *strictly better* one over several generations, with Claude as the judge and no human picking. Monotonic champion/challenger gate — promotes only on improvement that doesn't regress identity/anatomy/prompt-adherence. SDXL + Z-Image. See `REFINEMENT-LOOP.md`. |
+| `judge.py` | **pod** (imported by `refine_loop.py`) | The visual judge: scores one render on a fixed rubric + returns actionable edit instructions. Backends: `claude` (autonomous, `claude-opus-4-8` vision — needs `ANTHROPIC_API_KEY`), `manifest` (skill/human in loop), `heuristic` (offline plumbing). |
 | `scripts/push_prompts_and_seeds.sh` | **local** | Push the prompts + seed images up to the pod. |
 | `scripts/pack_for_upload.sh` | **local** | Push the scripts **and** the inputs in one shot (first-time setup). |
 | `scripts/verify_gpu.sh` | **pod** | Prove GPU + CUDA + ComfyUI are live before an unattended batch. |
@@ -174,6 +176,32 @@ python zimage_curate.py assign  --chapter "Book 1/Chapter 15 - The City of Splen
 re-running skips chapters whose `shotNN.png` already exist. It **continues on error**:
 one bad chapter is listed at the end, not fatal.
 
+### Optional: autonomous refinement (`--refine`)
+
+After rendering, you can have the pod **improve each frame by itself** — no human
+in the picking step. `refine_loop.py` takes the rendered image and image-to-images
+it toward a strictly better version over a few generations, with Claude inspecting
+every candidate and a **monotonic gate** that promotes only genuine improvements
+that don't regress identity, anatomy, or prompt adherence. Run it per shot, per
+chapter, or fold it into the whole-book pass:
+
+```bash
+# whole book: render every chapter, then refine each one in the same session
+python run_book.py --model sdxl --comfy-url http://127.0.0.1:8188 \
+    --refine --judge claude --refine-challengers 4 --refine-generations 3
+
+# or one shot, standalone
+python refine_loop.py --chapter "Book 1/Chapter 15 - The City of Splendors" \
+    --model sdxl --only 8 --comfy-url http://127.0.0.1:8188 --judge claude
+```
+
+The autonomous `claude` judge needs `ANTHROPIC_API_KEY` and outbound HTTPS to
+api.anthropic.com from the pod (`pip install --break-system-packages anthropic`).
+Without an API key, use `--judge manifest` (the `zimage-render-curator` skill /
+a person fills in scores) or `--judge heuristic` (plumbing only). Full design and
+the image-to-image tooling worth adding (ControlNet Tile, FaceDetailer,
+InstantID/PuLID, …) are in **`REFINEMENT-LOOP.md`**.
+
 ---
 
 ## Folder map
@@ -181,9 +209,12 @@ one bad chapter is listed at the end, not fatal.
 ```
 cloud-image-batch-generator/
   README.md  PLAN.md  DESIGN-DECISIONS.md  WHOLE-BOOK-RUN.md
-  run_book.py          SDXL whole-book wrapper (pod)
+  run_book.py          SDXL whole-book wrapper (pod) — add --refine for the loop
   zimage_curate.py     Z-Image best-of-N → 2-best → upscale → A/B (pod)
   generate.py          SDXL render backend + shared parsing (imported by the others)
+  refine_loop.py       autonomous champion/challenger img2img refinement (pod)
+  judge.py             Claude-vision visual judge for the refinement loop
+  REFINEMENT-LOOP.md   the loop design + img2img tooling to add
   preflight.py         local pre-rent validation
   scripts/
     push_prompts_and_seeds.sh   push inputs (local → pod)

@@ -60,5 +60,39 @@ Real `.env` not copied; only `.env.example`. Scrub any keys in samples.
   - Verified: `--plan` works for both models against the sample tree (zimage → 9 shots
     @ eventHorizon_zitV30; sdxl → 5 shots @ eventHorizon_xlV60).
 
+## Autonomous refinement loop (2026-06-20)
+- **Added `refine_loop.py` + `judge.py` — a regression-proof, Claude-judged img2img
+  hill-climb.** The base pipeline renders best-of-N and stops at curation; this adds
+  a *refine* move that improves a chosen frame further, unattended.
+- **Why champion/challenger with a strict gate (not "re-roll until better"):** the
+  requirement was "improve only / prevent regression over generations." A simple
+  re-roll can regress (a prettier frame with the wrong face). The gate
+  (`refine_loop.gate`) promotes a challenger ONLY if it beats the champion's
+  weighted rubric total AND does not drop on any locked dimension
+  (identity/anatomy/prompt-adherence). The champion's score is therefore
+  non-decreasing across generations *by construction* — regression is impossible,
+  not merely unlikely.
+- **Why image-to-image off the champion (denoise < 1), not fresh text2img:** low/
+  moderate denoise preserves the composition and identity that already work, so a
+  pass refines rather than gambles. The judge tunes denoise per pass.
+- **Why Claude as the judge, pluggable:** "inspected by the claude agent...
+  autonomously" → the default `claude` backend (claude-opus-4-8 vision, structured
+  outputs, fed the seed images so identity scoring is grounded) makes the loop need
+  no human in the picking step. `manifest` (skill/human) and `heuristic` (offline)
+  backends keep it runnable without an API key. New dependency `anthropic` is
+  optional — only the `claude` backend imports it.
+- **Image-to-image tooling deliberately surveyed but NOT bundled:** ControlNet Tile,
+  Impact-Pack FaceDetailer/ADetailer, InstantID/PuLID, Differential Diffusion +
+  inpaint, Real-ESRGAN/Ultimate SD Upscale, and an aesthetic co-scorer would each
+  sharpen "refine without regression." They're ComfyUI custom nodes/models, not code
+  here; documented in `REFINEMENT-LOOP.md` with install priority. `judge.py` already
+  emits matching `suggested_tools` tags so wiring each is a localized change to the
+  graph builders. Left out of v1 to keep the pod's required node set unchanged.
+- **Wiring:** `run_book.py --refine` runs the loop per chapter after a successful
+  render (continues-on-error, same as the render pass). sdxl refines `shotNN.png`;
+  zimage refines `shotNN_A.png` (so it runs after `assign`, or with `--champion`).
+
 ## Open questions
 - Exact pod transport (rsync vs scp) — inherit from the audio repo's working shells.
+- Which img2img tools (REFINEMENT-LOOP.md §tooling) to wire into the graph builders
+  first — ControlNet Tile + FaceDetailer cover most gate-caught regressions.
