@@ -4,6 +4,11 @@ __pycache__/
 .env
 config/.env
 
+# filled-in orchestrator config (names your pod) + local run logs + seed pulls
+run.toml
+/logs/
+/seeds-upgraded/
+
 # pull destinations (samples/output holds the reference shapes)
 /pulled/
 /pulled-all/
