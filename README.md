@@ -75,6 +75,9 @@ build. You stand up ComfyUI, point the scripts at its HTTP port, and go.
 
 | File | Runs on | Purpose |
 |---|---|---|
+| `orchestrate.py` | **local** | **The one command that runs the whole thing.** Reads a single TOML config (pod SSH + every render arg + pull mode) and drives a fresh pod end to end: estimate storage → bootstrap (clone repo + ComfyUI, install deps) → push inputs → run the batch (output teed to a local log) → pull results. Phases are selectable (`--only` / `--skip`). |
+| `estimate_storage.py` | **local, no GPU** | **Runs FIRST.** Counts every shot in the book, multiplies by the chosen pull flow's per-image sizes, and checks free space on your output volume. If the pull won't fit it **aborts with a clear-space alert before any pod time is spent.** |
+| `seed_refine.py` | **pod** | Turn the limited, rough seed images you already have (earlier GPT generations) into clean **cinema-grade production seeds** via an img2img refine steered by a per-character prompt template. Non-destructive (writes `seed images/<Char>/_cinema/`); the orchestrator's opt-in `seeds` phase drives it. |
 | `preflight.py` | **local, no GPU** | Validate the whole book before you rent: every chapter parses, every referenced seed folder exists and has images. Exit ≠ 0 gates the pod run. |
 | `run_book.py` | **pod** (or `--plan`/`--dry-run` local) | **Unified whole-book batch driver** — every chapter in reading order, resumes finished chapters, continues past errors. Pick the backend with `--model` (**default `zimage`**): `--model zimage` runs `zimage_curate.py render --candidates N` per chapter (checkpoint `eventHorizon_zitV30`); `--model sdxl` runs `generate.py` per chapter (checkpoint `eventHorizon_xlV60`). Override either with `--checkpoint`. |
 | `zimage_curate.py` | **pod** (the `zimage` backend of `run_book.py`) | The Z-Image best-of-N → 2-best → upscale → A/B curate flow (`render` / `upscale` / `assign` subcommands). `run_book.py --model zimage` invokes its `render` step over every chapter; you do `upscale`/`assign` after pulling. |
@@ -87,6 +90,58 @@ build. You stand up ComfyUI, point the scripts at its HTTP port, and go.
 
 See `WHOLE-BOOK-RUN.md` for the long-form whole-book playbook (seed creation, the
 mental model, cost/time math).
+
+---
+
+## One command: the config-driven orchestrator
+
+`orchestrate.py` is the headline path — everything below it (push/run/pull) still
+works standalone, but the orchestrator ties them into a **single config-driven run**.
+You fill in one TOML file and it drives a rented pod from your laptop, keeping a
+timestamped log locally.
+
+```bash
+cp config/run.example.toml run.toml
+$EDITOR run.toml        # set pod.ssh, local.src_root, run.model, pull.mode
+python orchestrate.py --config run.toml
+```
+
+It runs five phases in order; the first never touches the pod:
+
+```
+1. estimate   LOCAL. Count every shot, size the pull, check free disk on your output
+              volume. If it won't fit → CLEAR-SPACE ALERT and abort before any pod cost.
+2. bootstrap  Clone THIS repo onto the pod, then clone ComfyUI + IPAdapter_plus and
+              pip-install deps (full provision; optionally start ComfyUI and wait).
+3. push       rsync the prompts + seed images up.
+4. run        SSH in and run run_book.py with every arg from [run]; output streams to
+              ./logs/run-<timestamp>.log live.
+5. pull       Bring results home per [pull].mode — "ab" (cheap) or "all" (heavy).
+```
+
+The single config holds **all of it**: the pod SSH connection, what to provision, the
+local input/output roots, every render CLI argument, and which pull flow to run — so a
+normal run is just `python orchestrate.py --config run.toml`, nothing typed by hand.
+
+```bash
+python orchestrate.py --config run.toml --only run,pull   # re-render + re-pull only
+python orchestrate.py --config run.toml --skip bootstrap  # pod already provisioned
+python orchestrate.py --config run.toml --dry-run         # print every ssh/rsync, do nothing
+python orchestrate.py --config run.toml --only seeds      # the seed-upgrade pass (below)
+```
+
+### Seed upgrade — rough GPT seeds → cinema-grade seeds
+
+Before the scene run, turn the limited seed images you already have (your earlier GPT
+generations) into production-grade identity references. `seed_refine.py` img2img-refines
+each existing seed through a photoreal checkpoint, steered by a per-character prompt
+template in `samples/seed-prompts/<Character>.md` (see `seed-upgrade.md` there for the
+format + the Charlie example). It's non-destructive — upgrades land in
+`seed images/<Char>/_cinema/`; you curate the on-model winners up into the real folder.
+
+```bash
+python orchestrate.py --config run.toml --only seeds   # pushes seeds, refines, pulls _cinema back
+```
 
 ---
 
@@ -181,9 +236,12 @@ one bad chapter is listed at the end, not fatal.
 ```
 cloud-image-batch-generator/
   README.md  PLAN.md  DESIGN-DECISIONS.md  WHOLE-BOOK-RUN.md
-  run_book.py          SDXL whole-book wrapper (pod)
+  orchestrate.py       config-driven end-to-end runner (local)   ← start here
+  estimate_storage.py  storage pre-flight / clear-space guard (local)
+  run_book.py          backend-agnostic whole-book batch driver (pod)
   zimage_curate.py     Z-Image best-of-N → 2-best → upscale → A/B (pod)
   generate.py          SDXL render backend + shared parsing (imported by the others)
+  seed_refine.py       rough GPT seeds → cinema-grade seeds, img2img (pod)
   preflight.py         local pre-rent validation
   scripts/
     push_prompts_and_seeds.sh   push inputs (local → pod)
@@ -192,9 +250,11 @@ cloud-image-batch-generator/
     pull_all_images.sh          pull every candidate (pod → local)       ← heavy
     verify_gpu.sh               GPU + ComfyUI sanity check (pod)
   config/
-    .env.example                copy to ../.env and fill in (transport + paths)
+    .env.example                copy to ../.env and fill in (transport + paths, shell scripts)
+    run.example.toml            copy to ../run.toml (orchestrate.py: SSH + all args + pull mode)
   samples/
     prompts/                    one real image-prompts.zimage.md + .cinema.md (Ch 15)
+    seed-prompts/               seed-upgrade.md + Charlie.md (cinema seed templates)
     seed-images/Charlie/        one real seed folder (the IDENTITY input shape)
     output/
       ab/                       shot08_A.png + shot08_B.png   (the pull_ab shape)
@@ -249,9 +309,14 @@ flow without a pod.
 
 ---
 
-## Open question
+## Two configs — which is which
 
-`run_book.py` is the SDXL path; `zimage_curate.py` is the Z-Image path. They are both
-shipped but invoked separately. A unified `--model {sdxl,zimage}` switch on a single
-batch entry point is **proposed but not yet wired** — see `DESIGN-DECISIONS.md`. Until
-the author confirms, choose the path explicitly as shown above.
+- `config/.env.example` → `.env` — transport for the **standalone bash scripts**
+  (`push_*`, `pull_*`, `verify_gpu.sh`): `REMOTE_SSH`, `REMOTE_DIR`, the local roots.
+- `config/run.example.toml` → `run.toml` — the **orchestrator's** single config:
+  the pod SSH, what to provision, every render argument, and `pull.mode`. If you use
+  `orchestrate.py`, this is the only file you fill in.
+
+The unified `--model {zimage,sdxl}` switch on `run_book.py` is **resolved and shipped**
+(default `zimage`) — see `DESIGN-DECISIONS.md`. `orchestrate.py` selects it via
+`[run].model`.

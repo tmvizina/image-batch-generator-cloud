@@ -1,0 +1,133 @@
+# run.example.toml — the ONE config the local orchestrator (orchestrate.py) reads.
+#
+#   cp config/run.example.toml run.toml
+#   $EDITOR run.toml         # fill in pod.ssh + local.src_root, pick run.model / pull.mode
+#   python orchestrate.py --config run.toml
+#
+# This holds EVERYTHING orchestrate.py needs: the pod SSH connection, what to
+# provision on the pod, where the local inputs/outputs live, every render CLI
+# argument, and which pull flow to run (A/B only vs. every candidate). Nothing is
+# typed on the command line for a normal run — it all lives here.
+#
+# NEVER commit your filled-in run.toml (it names your pod). Only this .example is
+# tracked; run.toml is git-ignored.
+#
+# Requires local Python 3.11+ (stdlib tomllib), or `pip install tomli` on 3.10-.
+
+
+# ── The rented pod ───────────────────────────────────────────────────────────
+[pod]
+# user@host of the rented GPU pod (set up your SSH key first).
+ssh = "root@1.2.3.4"
+# Optional explicit SSH port / identity file (leave blank to use ~/.ssh/config).
+port = ""
+identity_file = ""
+# Persistent dir ON THE POD. On RunPod /workspace is the persistent volume; / is
+# ephemeral — keep this under /workspace.
+remote_dir = "/workspace/image-batch-generator-cloud"
+# Git URL of THIS repo — the orchestrator clones it onto the pod during bootstrap.
+repo_url = "https://github.com/tmvizina/image-batch-generator-cloud.git"
+repo_branch = "main"
+# ComfyUI HTTP endpoint as seen FROM THE POD (the render scripts talk to it locally).
+comfy_url = "http://127.0.0.1:8188"
+# If true, the orchestrator starts ComfyUI (nohup) during bootstrap and waits for
+# /system_stats to answer before rendering. If you start it yourself, set false.
+start_comfyui = true
+
+
+# ── Full bootstrap: what to install on the pod ───────────────────────────────
+# Run once per fresh pod. Each entry is a shell command executed on the pod, in
+# order, from remote_dir's PARENT. {comfy} expands to remote_dir/../ComfyUI.
+# Models (checkpoints/upscalers/IP-Adapter weights) are large and staged by you —
+# see WHOLE-BOOK-RUN.md §4 — these commands set up the *code*, not the weights.
+[provision]
+python = "python"            # python on the pod (e.g. python3, or a venv path)
+pip_break_system_packages = true   # adds --break-system-packages (RunPod images need it)
+comfyui_dir = "ComfyUI"      # cloned next to remote_dir
+# {pip} expands to "<python> -m pip install [--break-system-packages]" — do NOT add
+# another "install". {comfy} expands to the ComfyUI clone next to remote_dir.
+commands = [
+  "git clone https://github.com/comfyanonymous/ComfyUI {comfy}",
+  "{pip} -r {comfy}/requirements.txt",
+  "git clone https://github.com/cubiq/ComfyUI_IPAdapter_plus {comfy}/custom_nodes/ComfyUI_IPAdapter_plus",
+  "{pip} requests pillow",
+]
+
+
+# ── Local input / output roots ───────────────────────────────────────────────
+[local]
+# The manuscript repo's "Generated Images/" tree: <Book>/<Chapter ...>/image-prompts.*.md
+# plus seed images/<Character>/. This is what gets pushed up.
+src_root = "../RoadBeneathDragonsWings/Generated Images"
+# Where pulled output lands locally. The storage estimate checks THIS volume's free
+# space before anything runs. Point it at the manuscript repo to land finals next to
+# their chapters, or leave the defaults (./pulled for A/B, ./pulled-all for everything).
+dest_root = "./pulled"
+# Local log dir. orchestrate.py tees every step's output to logs/run-<timestamp>.log.
+log_dir = "./logs"
+
+
+# ── The render run (every CLI argument the backend takes) ────────────────────
+[run]
+# "zimage" (best-of-N candidates per shot, the default) or "sdxl" (one final per shot).
+model = "zimage"
+# Override the per-model default checkpoint (zimage: eventHorizon_zitV30,
+# sdxl: eventHorizon_xlV60). Leave blank to use the default.
+checkpoint = ""
+# Limit to one book, or leave blank for the whole book. "Book 1" | "Book 2" | "Prequel"
+only_book = ""
+force = false        # re-render chapters even if outputs already exist
+dry_run = false      # build graphs on the pod, render nothing (cheap end-to-end test)
+
+# zimage-only
+candidates = 10      # candidates per shot before the 2-best pick
+use_loras = false    # load per-character zimg-<char> LoRAs named in the anchors
+
+# sdxl-only
+steps = 30
+cfg = 5.0
+sampler = "dpmpp_2m_sde_gpu"
+scheduler = "karras"
+ip_preset = "PLUS (high strength)"
+batch = 1
+
+
+# ── Which pull flow to run when the pipeline finishes ────────────────────────
+[pull]
+# "ab"  — only the chosen A/B finals (+ SDXL finals) + candidates.json ledgers (cheap).
+# "all" — every candidate, upscale, contact sheet, final, ledger (heavy, many GB).
+# This is the choice you used to make by picking a script; now it lives here.
+mode = "ab"
+
+
+# ── Storage pre-flight (runs FIRST, before touching the pod) ─────────────────
+# The orchestrator estimates how many bytes the pull will bring home and compares
+# it to free space on the local.dest_root volume. If it won't fit it ABORTS with a
+# "clear space" alert before any pod time is spent. Sizes are average bytes per PNG;
+# tune to your render resolutions if the estimate drifts from reality.
+[storage]
+avg_candidate_mb = 2.5     # one best-of-N candidate PNG (~1024×1536)
+avg_upscale_mb = 9.0       # one 4x-upscaled pick
+avg_final_mb = 9.0         # one A/B or SDXL final
+avg_contact_mb = 1.5       # one contact sheet
+upscales_per_shot = 2      # picks upscaled per shot (heavy pull only)
+safety_margin = 1.25       # require 25% headroom over the raw estimate
+min_free_gb_floor = 2.0    # always insist on at least this much free, whatever the estimate
+
+
+# ── Seed upgrade (seed_refine.py): rough GPT seeds → cinema-grade seeds ───────
+# Optional first pass. Turns the limited seed images you already have into clean,
+# on-model production seeds via an img2img refine, driven by a per-character prompt
+# template. Run with: python orchestrate.py --config run.toml --only seeds
+[seeds]
+# Characters to upgrade (each needs seed images/<Name>/ inputs + a prompt template).
+characters = ["Charlie", "Gilbert", "Dossi", "Oolong", "Aaric", "Skwerker"]
+# Dir holding the per-character seed-upgrade prompt templates (<Name>.md).
+prompts_dir = "samples/seed-prompts"
+# Photoreal SDXL checkpoint used for the refine pass.
+checkpoint = "juggernautXL_v9.safetensors"
+denoise = 0.45             # how hard to repaint: lower = truer to the GPT seed, higher = more cinematic
+steps = 30
+cfg = 5.0
+# Upscale the source seed before refining (sharper cinema seed). "none" to skip.
+upscale_model = "4x-UltraSharp.pth"
