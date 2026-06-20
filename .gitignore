@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.pyc
+.env
+config/.env
+
+# pull destinations (samples/output holds the reference shapes)
+/pulled/
+/pulled-all/
+
+# a real manuscript content tree
+/Generated Images/

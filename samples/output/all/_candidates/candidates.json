@@ -1,0 +1,33 @@
+{
+  "_note": "SAMPLE provenance ledger written by zimage_curate.py at <chapter>/_candidates/candidates.json. One entry per shot. 'candidates' is the best-of-N render, 'upscales' the 2 the judge shortlisted, 'final' the A (hero) + B (alternate) that get copied up to the chapter folder as shotNN_A.png / shotNN_B.png. The real file has no _note key.",
+  "chapter": "Book 1/Chapter 15 - The City of Splendors",
+  "shots": {
+    "08": {
+      "label": "The party crests the High Road and Waterdeep opens below",
+      "width": 1024,
+      "height": 1536,
+      "prompt": "(truncated in this sample) cinematic wide establishing shot, the party on the High Road as the City of Splendors opens below at dusk ...",
+      "settings": { "steps": 10, "cfg": 1.0, "sampler": "euler", "scheduler": "simple" },
+      "candidates": [
+        { "index": 1, "file": "cand_01.png", "seed": 281943017 },
+        { "index": 2, "file": "cand_02.png", "seed": 991820445 },
+        { "index": 3, "file": "cand_03.png", "seed": 47120038 },
+        { "index": 4, "file": "cand_04.png", "seed": 720094112 },
+        { "index": 5, "file": "cand_05.png", "seed": 1503982277 },
+        { "index": 6, "file": "cand_06.png", "seed": 88110234 },
+        { "index": 7, "file": "cand_07.png", "seed": 3300129984 },
+        { "index": 8, "file": "cand_08.png", "seed": 412009931 },
+        { "index": 9, "file": "cand_09.png", "seed": 2750118820 },
+        { "index": 10, "file": "cand_10.png", "seed": 199004471 }
+      ],
+      "upscales": [
+        { "from": 9, "file": "up_c09.png", "method": "4x-UltraSharp.pth" },
+        { "from": 4, "file": "up_c04.png", "method": "4x-UltraSharp.pth" }
+      ],
+      "final": {
+        "A": { "from": 9, "source": "up_c09.png", "file": "shot08_A.png" },
+        "B": { "from": 4, "source": "up_c04.png", "file": "shot08_B.png" }
+      }
+    }
+  }
+}
