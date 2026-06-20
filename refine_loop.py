@@ -54,6 +54,11 @@ Examples:
         --model sdxl --only 8 --comfy-url http://127.0.0.1:8188 \
         --challengers 4 --max-generations 3 --judge claude
 
+    # Z-Image BEFORE assignment: the judge picks the best raw candidate of each
+    # shot, then refines it (auto when no shotNN_A.png exists yet)
+    python refine_loop.py --chapter "Book 1/Chapter 15 - The City of Splendors" \
+        --model zimage --comfy-url http://127.0.0.1:8188 --judge claude
+
     # whole chapter, Z-Image, overwrite the A picks in place when improved
     python refine_loop.py --chapter "Book 1/Chapter 15 - The City of Splendors" \
         --model zimage --comfy-url http://127.0.0.1:8188 --overwrite
@@ -257,14 +262,57 @@ def gate(challenger: dict, champion: dict, locked: list[str],
 # ---------------------------------------------------------------------------
 # per-shot refinement
 # ---------------------------------------------------------------------------
-def resolve_champion(shot: dict, md: Path, args) -> Path | None:
-    if args.champion:
-        return Path(args.champion)
+def candidate_files(md: Path, nn: str) -> list[Path]:
+    """The raw best-of-N renders zimage_curate.py writes, before assignment."""
+    cdir = md.parent / Z.CANDIDATES_DIRNAME / f"shot{nn}"
+    return sorted(cdir.glob("cand_*.png")) if cdir.is_dir() else []
+
+
+def select_champion(shot: dict, md: Path, args, thumbs, intent: str) -> tuple[Path | None, dict | None]:
+    """Resolve the starting champion and (when known) its score.
+
+    Order of preference:
+      1. --champion PATH (explicit).
+      2. The assigned/final render (sdxl: shotNN.png; zimage: shotNN_A.png) —
+         unless --from-candidates always.
+      3. The raw candidates from the best-of-N render, BEFORE assignment:
+         --candidate N forces one; otherwise the judge scores every candidate
+         and the highest-scoring one becomes the champion (autonomous "pick the
+         best raw candidate, then refine it"). This is the default for Z-Image
+         when no A pick exists yet.
+    Returns (champion_path|None, champion_score|None). A preset score is only
+    returned when the candidate was judged during selection (so refine_shot can
+    reuse it as the gen-0 baseline instead of re-scoring the same bytes)."""
     nn = f"{shot['num']:02d}"
-    if args.model == "sdxl":
-        return md.parent / f"shot{nn}.png"
-    cand = md.parent / f"shot{nn}_A.png"
-    return cand if cand.exists() else md.parent / f"shot{nn}.png"
+    if args.champion:
+        p = Path(args.champion)
+        return (p, None) if p.exists() else (None, None)
+
+    assigned = md.parent / (f"shot{nn}.png" if args.model == "sdxl" else f"shot{nn}_A.png")
+    use_candidates = args.from_candidates == "always" or (
+        args.from_candidates == "auto" and not assigned.exists())
+    if not use_candidates:
+        return (assigned, None) if assigned.exists() else (None, None)
+
+    cands = candidate_files(md, nn)
+    if not cands:
+        return (assigned, None) if assigned.exists() else (None, None)
+
+    if args.candidate:
+        chosen = cands[0].parent / f"cand_{args.candidate:02d}.png"
+        return (chosen, None) if chosen.exists() else (None, None)
+
+    print(f"  selecting the best of {len(cands)} raw candidate(s) with the "
+          f"{args.judge} judge (no A pick yet)...")
+    best_path, best_score = None, None
+    for c in cands:
+        sc = J.judge_image(c, intent, backend=args.judge, ref_images=thumbs,
+                           tag=f"shot{nn}_sel_{c.stem}")
+        print(f"     {c.name}: total {sc['total']:.1f}")
+        if best_score is None or sc["total"] > best_score["total"]:
+            best_path, best_score = c, sc
+    print(f"  champion = {best_path.name} (best raw candidate, total {best_score['total']:.1f})")
+    return best_path, best_score
 
 
 def refine_shot(shot, md, comfy, args, out_dir: Path) -> dict | None:
@@ -289,17 +337,18 @@ def refine_shot(shot, md, comfy, args, out_dir: Path) -> dict | None:
         return None
 
     thumbs = identity_thumbs(shot, args.ref_size)
-    champ_path = resolve_champion(shot, md, args)
+    champ_path, preset_score = select_champion(shot, md, args, thumbs, intent)
     if not champ_path or not champ_path.exists():
-        print(f"  ! no champion image for shot {nn} (looked for {champ_path}); "
-              f"render it first (run_book.py) or pass --champion. Skipping.")
+        print(f"  ! no champion image for shot {nn} (no assigned render and no raw "
+              f"candidates); render it first (run_book.py) or pass --champion. Skipping.")
         return None
 
-    # working copy of the champion lives in the refine dir; gen0 is the baseline
+    # working copy of the champion lives in the refine dir; gen0 is the baseline.
+    # Reuse the selection score if we already judged this image while picking it.
     work = shot_dir / "gen00_champion.png"
     shutil.copyfile(champ_path, work)
-    champ_score = J.judge_image(work, intent, backend=args.judge, ref_images=thumbs,
-                                tag=f"shot{nn}_gen00")
+    champ_score = preset_score or J.judge_image(work, intent, backend=args.judge,
+                                                ref_images=thumbs, tag=f"shot{nn}_gen00")
     print(f"  champion {champ_path.name}: total {champ_score['total']:.1f}/"
           f"{J.MAX_TOTAL:.0f}  {champ_score['scores']}")
 
@@ -400,7 +449,16 @@ def main() -> None:
                     help="override the per-model default checkpoint")
     ap.add_argument("--only", type=int, default=0, help="refine only this shot number")
     ap.add_argument("--champion", default="",
-                    help="explicit champion image path (else shotNN.png / shotNN_A.png)")
+                    help="explicit champion image path (else the assigned render, "
+                         "else the best raw candidate — see --from-candidates)")
+    ap.add_argument("--from-candidates", choices=["auto", "always", "never"], default="auto",
+                    help="when to start from the raw best-of-N candidates instead of the "
+                         "assigned shotNN.png / shotNN_A.png. auto (default): only when no "
+                         "assigned render exists yet (so Z-Image refines pre-assignment); "
+                         "always: even if an A pick exists; never: require the assigned render")
+    ap.add_argument("--candidate", type=int, default=0,
+                    help="force this candidate index (cand_NN.png) as the champion instead of "
+                         "letting the judge pick the best raw candidate")
 
     # loop controls
     ap.add_argument("--challengers", type=int, default=4, help="renders per generation")

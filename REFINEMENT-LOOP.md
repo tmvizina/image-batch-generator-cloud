@@ -96,10 +96,20 @@ python run_book.py --model sdxl --comfy-url http://127.0.0.1:8188 \
     --refine --refine-challengers 4 --refine-generations 3
 ```
 
-**Champion source.** `--model sdxl` refines `shotNN.png` (what `generate.py`
-writes); `--model zimage` refines `shotNN_A.png` (the assigned hero — so the
-Z-Image refine pass runs after `zimage_curate.py assign`, or pass `--champion`).
-Override with `--champion PATH`. Shots with no champion are skipped, not failed.
+**Champion source.** Resolved in this order:
+1. `--champion PATH` — explicit.
+2. The assigned/final render — `shotNN.png` (SDXL) or `shotNN_A.png` (Z-Image).
+3. The **raw best-of-N candidates, before assignment** (`_candidates/shotNN/cand_*.png`):
+   the judge scores every candidate and the highest-scoring one becomes the
+   champion — so the Z-Image loop can run *before* `zimage_curate.py assign`,
+   picking the best raw candidate itself and refining it. `--candidate N` forces
+   a specific one (and skips the scoring pass).
+
+`--from-candidates` controls step 3: `auto` (default — candidates only when no
+assigned render exists), `always` (even if an A pick exists), `never` (require the
+assigned render). With `--overwrite` on Z-Image the refined best-candidate is
+written to `shotNN_A.png`, so "select best → refine → assign" happens in one pass.
+Shots with neither an assigned render nor candidates are skipped, not failed.
 
 Key knobs: `--margin`, `--tolerance`, `--locked`, `--target`, `--plateau`,
 `--denoise`. Defaults are tuned to be conservative (high bar to promote, zero
